@@ -1,0 +1,878 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>Hagen din</title>
+<!--
+  HAGEN DIN – DP1 Eiendomsregistrering
+  Versjon: v5
+  Dato: 08.04.2026
+  Forfatter: Morten Aasberg & Claude (Anthropic)
+
+  ARKITEKTUR – TRIPPELT DATALAG:
+  1. Manuelle GPS-punkter: brukeren markerer hvert femte skritt + ved retningsendring
+  2. Bilder med GPS-koordinater: tatt ved hvert punkt, kamera 45° innover tomten
+  3. Kontinuerlig GPS-spor: bakgrunnssporing, brukes til validering i etterkant
+
+  BRUKERFLYT – TRE SKJERMBILDER:
+  Screen 1 (Velkomst): Forklaring, instruksjoner, klokke-metafor
+  Screen 2 (Registrering): Kart, GPS-punkt-markering, kamera, GPS-spor
+  Screen 3 (Resultat): Polygon v1 (referanse) + v2 (aktiv), godkjenn/start på nytt
+
+  POLYGON-LOGIKK:
+  – Polygon v1 lagres alltid som referanse, aldri slettet
+  – Polygon v2 er aktiv etter andre gangrunde
+  – Claude sammenligner v1 og v2 for å forstå hva som ble korrigert
+
+  RETNING:
+  – Brukeren går med klokka (tomten til høyre)
+  – Startpunkt = klokken 12
+  – Kamera holdes 45° innover tomten (mot høyre for bevegelsesretningen)
+  – Kompassretning registreres ved hvert bilde for AI-validering
+
+  NESTE STEG:
+  – GitHub Pages distribusjon (HTTPS + Safari + GPS på iPhone)
+  – Felttesting av GPS + kamera
+  – Lagringsmodell (localStorage / Firebase)
+  – Velkomsttekst fra Morten
+-->
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; }
+  :root {
+    --bg: #FDFAF4;
+    --card: #FFFFFF;
+    --text: #1a1a1a;
+    --text-muted: #5a5a5a;
+    --accent: #C0392B;
+    --accent-light: #f9ecea;
+    --green: #1a6b3c;
+    --border: rgba(0,0,0,0.12);
+  }
+  body {
+    background: var(--bg);
+    font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+    color: var(--text);
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+  }
+  .app {
+    width: 100%;
+    max-width: 430px;
+    height: 100vh;
+    height: 100dvh;
+    position: relative;
+    overflow: hidden;
+    background: var(--bg);
+  }
+  .screen {
+    display: none;
+    flex-direction: column;
+    height: 100%;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .screen.active { display: flex; }
+
+  /* STATUS BAR */
+  .status-bar {
+    background: var(--bg);
+    padding: 12px 20px 4px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .status-time { font-size: 13px; font-weight: 600; color: var(--text); }
+  .status-right { font-size: 12px; color: var(--text-muted); display: flex; gap: 6px; align-items: center; }
+
+  /* HEADER */
+  .header { padding: 16px 20px 8px; flex-shrink: 0; }
+  .logo { font-size: 11px; font-weight: 600; color: var(--green); letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 4px; }
+  .screen-title { font-size: 24px; font-weight: 700; color: var(--text); line-height: 1.2; }
+  .screen-sub { font-size: 14px; color: var(--text-muted); margin-top: 6px; line-height: 1.5; }
+
+  .divider { height: 1px; background: var(--border); margin: 0 20px; flex-shrink: 0; }
+
+  /* CONTENT */
+  .content { flex: 1; padding: 16px 20px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+
+  .why-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  .card-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--green);
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    margin-bottom: 12px;
+  }
+  .why-item { display: flex; gap: 10px; margin-bottom: 8px; align-items: flex-start; }
+  .why-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-top: 5px; flex-shrink: 0; }
+  .why-text { font-size: 14px; color: var(--text); line-height: 1.5; }
+
+  .steps-card {
+    background: var(--accent-light);
+    border: 1px solid rgba(192,57,43,0.15);
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 14px;
+  }
+  .step-row { display: flex; gap: 10px; margin-bottom: 8px; align-items: flex-start; }
+  .step-num {
+    width: 22px; height: 22px;
+    border-radius: 50%;
+    background: var(--accent);
+    color: white;
+    font-size: 11px;
+    font-weight: 700;
+    display: flex; align-items: center; justify-content: center;
+    flex-shrink: 0;
+  }
+  .step-text { font-size: 14px; color: var(--text); line-height: 1.5; }
+  .step-text strong { font-weight: 600; }
+
+  .layer-legend { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .data-badge {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 4px 10px;
+    font-size: 12px; font-weight: 500; color: var(--text-muted);
+  }
+  .data-badge-dot { width: 7px; height: 7px; border-radius: 50%; }
+
+  /* BOTTOM ACTIONS */
+  .bottom { padding: 14px 20px 32px; flex-shrink: 0; }
+  .btn-primary {
+    width: 100%;
+    background: var(--accent);
+    color: white;
+    border: none;
+    border-radius: 12px;
+    padding: 16px;
+    font-size: 16px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .btn-primary:active { opacity: 0.85; }
+  .btn-secondary {
+    width: 100%;
+    background: transparent;
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    font-size: 15px;
+    font-weight: 500;
+    cursor: pointer;
+    margin-top: 10px;
+    font-family: inherit;
+  }
+
+  /* REGISTER SCREEN */
+  .map-area { flex: 1; background: #ddd8c4; position: relative; overflow: hidden; min-height: 300px; }
+  .map-area canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+
+  .map-info { padding: 12px 20px; background: var(--bg); border-top: 1px solid var(--border); flex-shrink: 0; }
+  .map-status { font-size: 14px; font-weight: 600; color: var(--text); margin-bottom: 3px; }
+  .map-hint { font-size: 12px; color: var(--text-muted); line-height: 1.4; }
+
+  .action-row { display: flex; gap: 10px; padding: 12px 20px 28px; background: var(--bg); flex-shrink: 0; }
+  .btn-mark {
+    flex: 1;
+    background: var(--accent);
+    color: white;
+    border: none;
+    border-radius: 12px;
+    padding: 14px 8px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+    font-family: inherit;
+  }
+  .btn-mark span { font-size: 11px; font-weight: 400; opacity: 0.85; }
+  .btn-mark:active { opacity: 0.85; }
+  .btn-undo {
+    background: var(--card);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 14px;
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .btn-done {
+    background: var(--green);
+    color: white;
+    border: none;
+    border-radius: 12px;
+    padding: 14px 14px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .btn-done:active, .btn-undo:active { opacity: 0.85; }
+
+  /* RESULT SCREEN */
+  .result-map { height: 220px; background: #ddd8c4; position: relative; overflow: hidden; flex-shrink: 0; }
+  .result-map canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+
+  .result-info { flex: 1; padding: 14px 20px; overflow-y: auto; }
+  .stat-row { display: flex; gap: 10px; margin-bottom: 14px; }
+  .stat-box {
+    flex: 1;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    text-align: center;
+  }
+  .stat-val { font-size: 22px; font-weight: 700; color: var(--text); }
+  .stat-lbl { font-size: 10px; color: var(--text-muted); margin-top: 2px; text-transform: uppercase; letter-spacing: 0.07em; }
+
+  .polygon-list {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 16px;
+    margin-bottom: 14px;
+  }
+  .polygon-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 7px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .polygon-row:last-child { border-bottom: none; }
+  .polygon-label { color: var(--text-muted); }
+  .polygon-active { font-weight: 600; color: var(--green); }
+  .polygon-draft { font-weight: 500; color: var(--text-muted); font-style: italic; }
+
+  /* GPS PULSE */
+  .gps-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    display: inline-block;
+    margin-right: 4px;
+    animation: pulse 1.5s infinite;
+  }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.3} }
+</style>
+</head>
+<body>
+<div class="app" id="app">
+
+  <!-- SCREEN 1: VELKOMST -->
+  <div class="screen active" id="screen-welcome">
+    <div class="status-bar">
+      <span class="status-time" id="clock-welcome">09:41</span>
+      <div class="status-right"><span>GPS</span><span>●●●</span></div>
+    </div>
+    <div class="header">
+      <div class="logo">Hagen din</div>
+      <div class="screen-title">La oss kartlegge eiendommen din</div>
+      <div class="screen-sub">Vi trenger å vite tomtens form og hva som befinner seg der — før vi kan gi deg råd som stemmer med din virkelighet.</div>
+    </div>
+    <div class="divider"></div>
+    <div class="content">
+      <div class="why-card">
+        <div class="card-title">Hva samler vi inn</div>
+        <div class="layer-legend">
+          <div class="data-badge"><div class="data-badge-dot" style="background:#C0392B"></div>GPS-punkter</div>
+          <div class="data-badge"><div class="data-badge-dot" style="background:#1a6b3c"></div>Bilder</div>
+          <div class="data-badge"><div class="data-badge-dot" style="background:#888"></div>GPS-spor</div>
+        </div>
+        <div class="why-item"><div class="why-dot"></div><div class="why-text">Tomtens form som polygon</div></div>
+        <div class="why-item"><div class="why-dot"></div><div class="why-text">Bilder for å forstå terreng, vegetasjon og lys</div></div>
+        <div class="why-item"><div class="why-dot"></div><div class="why-text">Et kontinuerlig GPS-spor som kontroll i etterkant</div></div>
+      </div>
+      <div class="steps-card">
+        <div class="card-title" style="color:var(--accent)">Slik gjør du det</div>
+        <div class="step-row"><div class="step-num">1</div><div class="step-text">Finn et hjørne — <strong>det er klokken 12</strong></div></div>
+        <div class="step-row"><div class="step-num">2</div><div class="step-text">Gå <strong>med klokka</strong>. Tomten er alltid til høyre for deg</div></div>
+        <div class="step-row"><div class="step-num">3</div><div class="step-text">Trykk <strong>Marker</strong> hvert femte skritt</div></div>
+        <div class="step-row"><div class="step-num">4</div><div class="step-text">Ekstra markering der grensen <strong>endrer retning</strong></div></div>
+        <div class="step-row"><div class="step-num">5</div><div class="step-text">Kameraet holdes <strong>45° innover tomten</strong> (mot høyre)</div></div>
+      </div>
+    </div>
+    <div class="bottom">
+      <button class="btn-primary" onclick="goTo('screen-register')">La oss starte →</button>
+    </div>
+  </div>
+
+  <!-- SCREEN 2: REGISTRERING -->
+  <div class="screen" id="screen-register">
+    <div class="status-bar">
+      <span class="status-time" style="display:flex;align-items:center">
+        <span class="gps-dot"></span>GPS aktiv
+      </span>
+      <div class="status-right"><span id="pt-counter">0 punkter</span></div>
+    </div>
+    <div class="map-area" id="map-area">
+      <canvas id="map-canvas"></canvas>
+    </div>
+    <div class="map-info">
+      <div class="map-status" id="map-status">Gå til starthjørnet</div>
+      <div class="map-hint" id="map-hint">Trykk «Marker» når du er i posisjon. Kameraet åpnes automatisk.</div>
+    </div>
+    <div class="action-row">
+      <button class="btn-mark" onclick="addPoint()">
+        <svg width="18" height="18" viewBox="0 0 18 18" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="9" cy="9" r="7" stroke="white" stroke-width="1.5"/>
+          <circle cx="9" cy="9" r="3" fill="white"/>
+        </svg>
+        Marker + foto
+        <span>trykk her</span>
+      </button>
+      <button class="btn-undo" onclick="undoPoint()">Angre</button>
+      <button class="btn-done" onclick="finishRegistration()">Ferdig</button>
+    </div>
+  </div>
+
+  <!-- SCREEN 3: RESULTAT -->
+  <div class="screen" id="screen-result">
+    <div class="status-bar">
+      <span class="status-time" id="clock-result">09:41</span>
+      <div class="status-right" style="color:var(--green);font-weight:600">Klar til godkjenning</div>
+    </div>
+    <div class="result-map" id="result-map-area">
+      <canvas id="result-canvas"></canvas>
+    </div>
+    <div class="result-info">
+      <div class="stat-row">
+        <div class="stat-box"><div class="stat-val" id="stat-pts">0</div><div class="stat-lbl">Punkter</div></div>
+        <div class="stat-box"><div class="stat-val" id="stat-photos">0</div><div class="stat-lbl">Bilder</div></div>
+        <div class="stat-box"><div class="stat-val" id="stat-gps">OK</div><div class="stat-lbl">GPS-spor</div></div>
+      </div>
+      <div class="polygon-list">
+        <div class="polygon-row"><span class="polygon-label">Polygon v2</span><span class="polygon-active" id="v2-label">Aktiv</span></div>
+        <div class="polygon-row"><span class="polygon-label">Polygon v1</span><span class="polygon-draft" id="v1-label">Referanse</span></div>
+        <div class="polygon-row"><span class="polygon-label">GPS-spor</span><span class="polygon-active">Lagret</span></div>
+        <div class="polygon-row"><span class="polygon-label">Bilder med koordinater</span><span style="font-weight:600;color:var(--text)" id="photo-count">0 stk</span></div>
+      </div>
+    </div>
+    <div class="bottom" style="padding-top:0">
+      <button class="btn-primary" style="background:var(--green)" onclick="approveProperty()">Godkjenn tomt</button>
+      <button class="btn-secondary" onclick="restartRegistration()">Start på nytt</button>
+    </div>
+  </div>
+
+</div>
+
+<script>
+// =============================================
+// APP STATE
+// =============================================
+var state = {
+  currentScreen: 'screen-welcome',
+  polygonV1: [],       // referanse - aldri slettet
+  polygonV2: [],       // aktiv polygon
+  trailPoints: [],     // kontinuerlig GPS-spor
+  photos: [],          // bilder med koordinater og kompassretning
+  sessionCount: 0,     // antall gangrunder
+  gpsActive: false,
+  watchId: null,
+  currentPos: null,
+  trailInterval: null,
+  compassHeading: 0
+};
+
+// =============================================
+// NAVIGATION
+// =============================================
+function goTo(screenId) {
+  document.getElementById(state.currentScreen).classList.remove('active');
+  document.getElementById(screenId).classList.add('active');
+  state.currentScreen = screenId;
+
+  if (screenId === 'screen-register') initRegisterScreen();
+  if (screenId === 'screen-result') initResultScreen();
+}
+
+// =============================================
+// CLOCK
+// =============================================
+function updateClock() {
+  var now = new Date();
+  var h = now.getHours().toString().padStart(2,'0');
+  var m = now.getMinutes().toString().padStart(2,'0');
+  var t = h + ':' + m;
+  var cw = document.getElementById('clock-welcome');
+  var cr = document.getElementById('clock-result');
+  if (cw) cw.textContent = t;
+  if (cr) cr.textContent = t;
+}
+setInterval(updateClock, 10000);
+updateClock();
+
+// =============================================
+// GPS
+// =============================================
+function startGPS() {
+  if (!navigator.geolocation) return;
+  state.watchId = navigator.geolocation.watchPosition(
+    function(pos) {
+      state.currentPos = { lat: pos.coords.latitude, lng: pos.coords.longitude, acc: pos.coords.accuracy };
+      state.gpsActive = true;
+      drawMap();
+    },
+    function(err) { console.log('GPS error:', err.code); },
+    { enableHighAccuracy: true, maximumAge: 2000, timeout: 10000 }
+  );
+}
+
+function stopGPS() {
+  if (state.watchId) navigator.geolocation.clearWatch(state.watchId);
+  if (state.trailInterval) clearInterval(state.trailInterval);
+  state.gpsActive = false;
+}
+
+function startTrail() {
+  state.trailInterval = setInterval(function() {
+    if (state.currentPos) {
+      state.trailPoints.push({ lat: state.currentPos.lat, lng: state.currentPos.lng });
+    }
+  }, 3000);
+}
+
+// Kompass
+if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function') {
+  // iOS 13+ krever tillatelse – ber om det ved første markering
+} else if (window.DeviceOrientationEvent) {
+  window.addEventListener('deviceorientation', function(e) {
+    if (e.alpha !== null) state.compassHeading = Math.round(e.alpha);
+  });
+}
+
+// =============================================
+// REGISTER SCREEN
+// =============================================
+function initRegisterScreen() {
+  state.sessionCount++;
+  state.polygonV2 = [];
+  state.trailPoints = [];
+  state.photos = [];
+  startGPS();
+  startTrail();
+  resizeCanvas('map-canvas', 'map-area');
+  drawMap();
+  updateStatus();
+}
+
+function resizeCanvas(canvasId, areaId) {
+  var area = document.getElementById(areaId);
+  var canvas = document.getElementById(canvasId);
+  if (!area || !canvas) return;
+  canvas.width = area.offsetWidth;
+  canvas.height = area.offsetHeight;
+}
+
+function addPoint() {
+  var lat, lng;
+  if (state.currentPos) {
+    lat = state.currentPos.lat;
+    lng = state.currentPos.lng;
+  } else {
+    // fallback for testing uten GPS
+    lat = 60.3 + (Math.random() - 0.5) * 0.001;
+    lng = 12.1 + (Math.random() - 0.5) * 0.001;
+  }
+
+  var point = {
+    lat: lat,
+    lng: lng,
+    index: state.polygonV2.length,
+    timestamp: Date.now(),
+    compass: state.compassHeading
+  };
+  state.polygonV2.push(point);
+
+  // Foto – åpner kamera på ekte enhet
+  var photo = { pointIndex: point.index, lat: lat, lng: lng, compass: state.compassHeading, timestamp: Date.now() };
+  state.photos.push(photo);
+  openCamera();
+
+  drawMap();
+  updateStatus();
+  updateCounter();
+}
+
+function openCamera() {
+  // Lager et midlertidig input-element som utløser kamera på iOS/Android
+  var input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*';
+  input.capture = 'environment';
+  input.style.display = 'none';
+  input.onchange = function(e) {
+    if (e.target.files && e.target.files[0]) {
+      var file = e.target.files[0];
+      var lastPhoto = state.photos[state.photos.length - 1];
+      if (lastPhoto) lastPhoto.file = file;
+    }
+    document.body.removeChild(input);
+  };
+  document.body.appendChild(input);
+  input.click();
+}
+
+function undoPoint() {
+  if (state.polygonV2.length > 0) {
+    state.polygonV2.pop();
+    state.photos.pop();
+    drawMap();
+    updateStatus();
+    updateCounter();
+  }
+}
+
+function updateCounter() {
+  var el = document.getElementById('pt-counter');
+  var n = state.polygonV2.length;
+  if (el) el.textContent = n + ' punkt' + (n !== 1 ? 'er' : '');
+}
+
+function updateStatus() {
+  var status = document.getElementById('map-status');
+  var hint = document.getElementById('map-hint');
+  if (!status || !hint) return;
+  var n = state.polygonV2.length;
+  if (n === 0) {
+    status.textContent = 'Gå til starthjørnet';
+    hint.textContent = 'Trykk «Marker» når du er i posisjon. Kameraet åpnes automatisk.';
+  } else if (n === 1) {
+    status.textContent = 'Startpunkt satt — klokken 12';
+    hint.textContent = 'Gå med klokka. Tomten til høyre. Marker hvert femte skritt.';
+  } else if (n < 5) {
+    status.textContent = 'Fortsett langs grensen';
+    hint.textContent = 'Husk ekstra markering der grensen endrer retning.';
+  } else {
+    status.textContent = 'Trykk «Ferdig» når du er tilbake ved starten';
+    hint.textContent = n + ' punkter registrert — ' + n + ' bilder tatt.';
+  }
+}
+
+function finishRegistration() {
+  if (state.polygonV2.length < 3) {
+    alert('Du trenger minst 3 punkter for å definere en tomt.');
+    return;
+  }
+  stopGPS();
+  // Lagre v1 hvis dette er andre gangrunde
+  if (state.sessionCount === 1) {
+    state.polygonV1 = state.polygonV2.slice();
+  }
+  goTo('screen-result');
+}
+
+// =============================================
+// KART – TEGNING
+// =============================================
+function latLngToCanvas(lat, lng, points, canvas) {
+  if (points.length === 0) return { x: canvas.width / 2, y: canvas.height / 2 };
+  var lats = points.map(function(p) { return p.lat; });
+  var lngs = points.map(function(p) { return p.lng; });
+  var minLat = Math.min.apply(null, lats), maxLat = Math.max.apply(null, lats);
+  var minLng = Math.min.apply(null, lngs), maxLng = Math.max.apply(null, lngs);
+  var pad = 40;
+  var rangeW = canvas.width - pad * 2;
+  var rangeH = canvas.height - pad * 2;
+  var latRange = maxLat - minLat || 0.0005;
+  var lngRange = maxLng - minLng || 0.0005;
+  var scale = Math.min(rangeW / lngRange, rangeH / latRange) * 0.8;
+  var cx = pad + rangeW / 2;
+  var cy = pad + rangeH / 2;
+  var x = cx + (lng - (minLng + lngRange / 2)) * scale;
+  var y = cy - (lat - (minLat + latRange / 2)) * scale;
+  return { x: Math.round(x), y: Math.round(y) };
+}
+
+function drawMap() {
+  var canvas = document.getElementById('map-canvas');
+  if (!canvas) return;
+  var ctx = canvas.getContext('2d');
+  var W = canvas.width, H = canvas.height;
+
+  // Bakgrunn
+  ctx.fillStyle = '#ddd8c4';
+  ctx.fillRect(0, 0, W, H);
+
+  // Grid
+  ctx.strokeStyle = '#c8c2ae';
+  ctx.lineWidth = 0.5;
+  for (var gx = 0; gx < W; gx += Math.round(W / 4)) {
+    ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke();
+  }
+  for (var gy = 0; gy < H; gy += Math.round(H / 4)) {
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
+  }
+
+  var pts = state.polygonV2;
+  if (pts.length === 0) {
+    drawCurrentPos(ctx, W/2, H/2);
+    return;
+  }
+
+  // Bruk alle punkter + currentPos for projeksjon
+  var allPts = pts.slice();
+  if (state.currentPos) allPts.push(state.currentPos);
+
+  // GPS-spor
+  if (state.trailPoints.length > 1) {
+    ctx.beginPath();
+    ctx.strokeStyle = 'rgba(100,100,100,0.5)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    var tp = latLngToCanvas(state.trailPoints[0].lat, state.trailPoints[0].lng, allPts, canvas);
+    ctx.moveTo(tp.x, tp.y);
+    for (var ti = 1; ti < state.trailPoints.length; ti++) {
+      var tp2 = latLngToCanvas(state.trailPoints[ti].lat, state.trailPoints[ti].lng, allPts, canvas);
+      ctx.lineTo(tp2.x, tp2.y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Polygon
+  if (pts.length >= 2) {
+    ctx.beginPath();
+    var p0 = latLngToCanvas(pts[0].lat, pts[0].lng, allPts, canvas);
+    ctx.moveTo(p0.x, p0.y);
+    for (var i = 1; i < pts.length; i++) {
+      var pi = latLngToCanvas(pts[i].lat, pts[i].lng, allPts, canvas);
+      ctx.lineTo(pi.x, pi.y);
+    }
+    if (pts.length >= 3) {
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(192,57,43,0.1)';
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#C0392B';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([5, 3]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Punkter
+  for (var j = 0; j < pts.length; j++) {
+    var pj = latLngToCanvas(pts[j].lat, pts[j].lng, allPts, canvas);
+    ctx.beginPath();
+    ctx.arc(pj.x, pj.y, j === 0 ? 7 : 4, 0, Math.PI * 2);
+    ctx.fillStyle = '#C0392B';
+    ctx.fill();
+    ctx.strokeStyle = 'white';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#C0392B';
+    ctx.font = '10px Helvetica Neue, Arial, sans-serif';
+    ctx.fillText(j === 0 ? '12' : (j + 1), pj.x + 7, pj.y - 5);
+  }
+
+  // Nåværende posisjon
+  if (state.currentPos) {
+    var cp = latLngToCanvas(state.currentPos.lat, state.currentPos.lng, allPts, canvas);
+    drawCurrentPos(ctx, cp.x, cp.y);
+  }
+
+  // Label
+  ctx.fillStyle = 'rgba(160,152,128,0.8)';
+  ctx.font = '9px Helvetica Neue, Arial, sans-serif';
+  ctx.fillText('KART – PÅGÅR', 8, 14);
+}
+
+function drawCurrentPos(ctx, x, y) {
+  ctx.beginPath();
+  ctx.arc(x, y, 8, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(192,57,43,0.15)';
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(x, y, 5, 0, Math.PI * 2);
+  ctx.fillStyle = '#C0392B';
+  ctx.fill();
+  ctx.strokeStyle = 'white';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+}
+
+// =============================================
+// RESULT SCREEN
+// =============================================
+function initResultScreen() {
+  var n = state.polygonV2.length;
+  document.getElementById('stat-pts').textContent = n;
+  document.getElementById('stat-photos').textContent = n;
+  document.getElementById('stat-gps').textContent = state.trailPoints.length > 0 ? 'OK' : '–';
+  document.getElementById('photo-count').textContent = n + ' stk';
+
+  var isSecondRound = state.sessionCount > 1;
+  document.getElementById('v1-label').textContent = isSecondRound ? 'Referanse (v1)' : 'Ikke tilgjengelig';
+  document.getElementById('v2-label').textContent = 'Aktiv';
+
+  resizeCanvas('result-canvas', 'result-map-area');
+  drawResultMap();
+}
+
+function drawResultMap() {
+  var canvas = document.getElementById('result-canvas');
+  if (!canvas) return;
+  var ctx = canvas.getContext('2d');
+  var W = canvas.width, H = canvas.height;
+
+  ctx.fillStyle = '#ddd8c4';
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = '#c8c2ae';
+  ctx.lineWidth = 0.5;
+  for (var gx = 0; gx < W; gx += Math.round(W / 4)) {
+    ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, H); ctx.stroke();
+  }
+  for (var gy = 0; gy < H; gy += Math.round(H / 4)) {
+    ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(W, gy); ctx.stroke();
+  }
+
+  var allPts = state.polygonV2.concat(state.polygonV1);
+  if (allPts.length === 0) return;
+
+  // V1 – referanse (stiplet rød)
+  if (state.polygonV1.length >= 3) {
+    ctx.beginPath();
+    var r0 = latLngToCanvas(state.polygonV1[0].lat, state.polygonV1[0].lng, allPts, canvas);
+    ctx.moveTo(r0.x, r0.y);
+    for (var ri = 1; ri < state.polygonV1.length; ri++) {
+      var rp = latLngToCanvas(state.polygonV1[ri].lat, state.polygonV1[ri].lng, allPts, canvas);
+      ctx.lineTo(rp.x, rp.y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(192,57,43,0.06)';
+    ctx.fill();
+    ctx.strokeStyle = '#C0392B';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.globalAlpha = 0.5;
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+
+  // V2 – aktiv (grønn)
+  var pts = state.polygonV2;
+  if (pts.length >= 3) {
+    ctx.beginPath();
+    var p0 = latLngToCanvas(pts[0].lat, pts[0].lng, allPts, canvas);
+    ctx.moveTo(p0.x, p0.y);
+    for (var i = 1; i < pts.length; i++) {
+      var pi = latLngToCanvas(pts[i].lat, pts[i].lng, allPts, canvas);
+      ctx.lineTo(pi.x, pi.y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(26,107,60,0.15)';
+    ctx.fill();
+    ctx.strokeStyle = '#1a6b3c';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // GPS-spor
+  if (state.trailPoints.length > 1) {
+    ctx.beginPath();
+    ctx.strokeStyle = 'rgba(100,100,100,0.4)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([2, 3]);
+    var tp0 = latLngToCanvas(state.trailPoints[0].lat, state.trailPoints[0].lng, allPts, canvas);
+    ctx.moveTo(tp0.x, tp0.y);
+    for (var ti = 1; ti < state.trailPoints.length; ti++) {
+      var tp = latLngToCanvas(state.trailPoints[ti].lat, state.trailPoints[ti].lng, allPts, canvas);
+      ctx.lineTo(tp.x, tp.y);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Punkter
+  for (var j = 0; j < pts.length; j++) {
+    var pj = latLngToCanvas(pts[j].lat, pts[j].lng, allPts, canvas);
+    ctx.beginPath();
+    ctx.arc(pj.x, pj.y, j === 0 ? 6 : 4, 0, Math.PI * 2);
+    ctx.fillStyle = '#C0392B';
+    ctx.fill();
+    ctx.strokeStyle = 'white';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // Label tomt
+  if (pts.length >= 3) {
+    var cx = 0, cy = 0;
+    for (var k = 0; k < pts.length; k++) {
+      var pk = latLngToCanvas(pts[k].lat, pts[k].lng, allPts, canvas);
+      cx += pk.x; cy += pk.y;
+    }
+    cx = Math.round(cx / pts.length);
+    cy = Math.round(cy / pts.length);
+    ctx.fillStyle = '#1a6b3c';
+    ctx.font = '600 11px Helvetica Neue, Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('Din tomt', cx, cy);
+    ctx.textAlign = 'left';
+  }
+
+  ctx.fillStyle = 'rgba(160,152,128,0.8)';
+  ctx.font = '9px Helvetica Neue, Arial, sans-serif';
+  ctx.fillText('V2 – AKTIV', 8, 14);
+}
+
+// =============================================
+// RESULT ACTIONS
+// =============================================
+function approveProperty() {
+  alert('Tomt godkjent! Polygon og bilder er lagret. Klar for neste steg.');
+}
+
+function restartRegistration() {
+  // Flytt v2 til v1 som referanse
+  if (state.polygonV2.length >= 3) {
+    state.polygonV1 = state.polygonV2.slice();
+  }
+  goTo('screen-register');
+}
+
+// =============================================
+// RESIZE
+// =============================================
+window.addEventListener('resize', function() {
+  if (state.currentScreen === 'screen-register') {
+    resizeCanvas('map-canvas', 'map-area');
+    drawMap();
+  }
+  if (state.currentScreen === 'screen-result') {
+    resizeCanvas('result-canvas', 'result-map-area');
+    drawResultMap();
+  }
+});
+</script>
+</body>
+</html>
